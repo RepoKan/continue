@@ -220,7 +220,7 @@ def select_project_root(base: Path) -> Path:
 
     candidates: List[Tuple[int, Path]] = []
     for path in base.rglob("settings.gradle*"):
-        if any(part in SKIP_DIRS for part in path.parts):
+        if any(part in SKIP_DIRS for part in path.relative_to(base).parts):
             continue
         depth = len(path.relative_to(base).parts)
         candidates.append((depth, path.parent))
@@ -228,7 +228,7 @@ def select_project_root(base: Path) -> Path:
         return sorted(candidates, key=lambda x: (x[0], len(str(x[1]))))[0][1]
 
     for path in base.rglob("build.gradle*"):
-        if any(part in SKIP_DIRS for part in path.parts):
+        if any(part in SKIP_DIRS for part in path.relative_to(base).parts):
             continue
         parent = path.parent
         if (parent / "app" / "src" / "main" / "AndroidManifest.xml").exists() or (parent / "src" / "main" / "AndroidManifest.xml").exists():
@@ -241,27 +241,41 @@ def select_project_root(base: Path) -> Path:
     return base
 
 
-def iter_project_files(root: Path) -> Iterable[Path]:
+def iter_project_files(root: Path, state: Optional[Dict[str, Any]] = None) -> Iterable[Path]:
     count = 0
     for current, dirs, files in os.walk(root):
+        if state is not None:
+            state.setdefault("skipped_directories", set()).update(d for d in dirs if d in SKIP_DIRS)
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         current_path = Path(current)
         for name in files:
             if count >= MAX_SCAN_FILES:
+                if state is not None:
+                    state["truncated"] = True
                 return
             path = current_path / name
             count += 1
             yield path
 
 
-def read_text(path: Path, limit: int = MAX_TEXT_BYTES) -> Optional[str]:
+def read_text(path: Path, limit: int = MAX_TEXT_BYTES, skipped: Optional[List[Dict[str, str]]] = None) -> Optional[str]:
     if path.suffix.lower() not in TEXT_EXTS and not path.name.endswith((".gradle", ".kts")):
         return None
     try:
-        data = path.read_bytes()[:limit]
+        with path.open("rb") as handle:
+            # Read one byte past the cap so the whole file never sits in memory.
+            data = handle.read(limit + 1)
     except OSError:
+        if skipped is not None:
+            skipped.append({"path": path.as_posix(), "reason": "unreadable"})
+        return None
+    if len(data) > limit:
+        if skipped is not None:
+            skipped.append({"path": path.as_posix(), "reason": "over_max_text_bytes"})
         return None
     if b"\x00" in data[:4096]:
+        if skipped is not None:
+            skipped.append({"path": path.as_posix(), "reason": "binary_content"})
         return None
     return data.decode("utf-8", errors="replace")
 
@@ -352,7 +366,8 @@ def parse_gradle(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
 
 
 def parse_manifest(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
-    manifests = [p for p in root.rglob("AndroidManifest.xml") if not any(part in SKIP_DIRS for part in p.parts)]
+    # Check path parts relative to the search root: an absolute parent such as /tmp must not hide manifests.
+    manifests = [p for p in root.rglob("AndroidManifest.xml") if not any(part in SKIP_DIRS for part in p.relative_to(root).parts)]
     result: Dict[str, Any] = {"files": [rel(p, root) for p in manifests], "main": None}
     if not manifests:
         return result
@@ -361,6 +376,11 @@ def parse_manifest(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
     text = read_text(manifest) or ""
     details: Dict[str, Any] = {"path": rel(manifest, root)}
     try:
+        if len(text) > MAX_TEXT_BYTES:
+            raise ValueError("manifest exceeds the XML size cap")
+        if re.search(r"(?i)<!\s*(DOCTYPE|ENTITY)\b", text):
+            # Refuse DTD and entity declarations: entity expansion can exhaust memory or CPU.
+            raise ValueError("manifest declares a DTD or entities")
         import xml.etree.ElementTree as ET
         xml_root = ET.fromstring(text)
         details["package"] = xml_root.attrib.get("package")
@@ -465,6 +485,9 @@ def make_recommendations(audit: Dict[str, Any]) -> List[Dict[str, str]]:
         add("architecture", "medium", "serial transport code detected; keep byte transport, protocol framing, and payment business logic separated.")
     if not any(str(p).endswith("gradlew") or str(p).endswith("gradlew.bat") for p in audit.get("key_files", [])):
         add("build", "medium", "gradle wrapper was not detected; reproducible builds should include gradlew and wrapper metadata.")
+    scan = audit.get("scan") or {}
+    if scan.get("partial"):
+        add("scan", "high", f"the scan was partial: {scan.get('files_scanned', 0)} file(s) scanned, {len(scan.get('skipped_files') or [])} file(s) skipped, file limit reached: {scan.get('truncated_at_scan_limit')}; missing findings are not evidence of a clean project.")
     return recs
 
 
@@ -481,6 +504,24 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
     for key in ["total_files", "total_size_bytes", "kotlin_files", "java_files", "xml_files", "gradle_files"]:
         lines.append(f"- {key}: {summary.get(key, 0)}")
     lines.append("")
+
+    scan = audit.get("scan") or {}
+    if scan:
+        lines.append("## Scan Coverage")
+        lines.append("")
+        lines.append(f"- files scanned: {scan.get('files_scanned', 0)} (file limit {scan.get('max_scan_files')})")
+        lines.append(f"- scan status: {'PARTIAL' if scan.get('partial') else 'COMPLETE'}")
+        if scan.get("truncated_at_scan_limit"):
+            lines.append(f"- file limit reached: files after {scan.get('max_scan_files')} were not scanned")
+        skipped_files = scan.get("skipped_files") or []
+        if skipped_files:
+            lines.append(f"- files skipped: {len(skipped_files)}")
+            for item in skipped_files[:10]:
+                lines.append(f"  - `{item.get('path')}` ({item.get('reason')})")
+        skipped_dirs = scan.get("skipped_directories") or []
+        if skipped_dirs:
+            lines.append("- directories skipped by rule: " + ", ".join(f"`{d}`" for d in skipped_dirs))
+        lines.append("")
 
     gradle = audit.get("gradle", {})
     lines.append("## Build Configuration")
@@ -585,8 +626,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     text_by_file: Dict[str, str] = {}
     key_files: List[str] = []
     total_size = 0
+    scan_state: Dict[str, Any] = {}
+    skipped_files: List[Dict[str, str]] = []
 
-    for path in iter_project_files(root):
+    for path in iter_project_files(root, scan_state):
         relative = rel(path, root)
         try:
             size = path.stat().st_size
@@ -598,13 +641,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         file_exts[suffix] += 1
         if path.name in {"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew", "gradlew.bat", "gradle.properties", "libs.versions.toml", "AndroidManifest.xml", "proguard-rules.pro", "config.toml"}:
             key_files.append(relative)
-        text = read_text(path)
+        text = read_text(path, skipped=skipped_files)
         if text is not None:
             text_by_file[relative] = text
+
+    for item in skipped_files:
+        item["path"] = rel(Path(item["path"]), root)
 
     gradle = parse_gradle(root, text_by_file)
     manifest = parse_manifest(root, text_by_file)
     source = inspect_sources(root, text_by_file, file_sizes)
+    scan = {
+        "max_scan_files": MAX_SCAN_FILES,
+        "max_text_bytes": MAX_TEXT_BYTES,
+        "files_scanned": len(file_sizes),
+        "truncated_at_scan_limit": bool(scan_state.get("truncated")),
+        "skipped_files": skipped_files,
+        "skipped_directories": sorted(scan_state.get("skipped_directories") or []),
+    }
+    scan["partial"] = bool(scan["truncated_at_scan_limit"] or skipped_files)
     summary = {
         "total_files": len(file_sizes),
         "total_size_bytes": total_size,
@@ -621,6 +676,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "project_root": str(root),
         "archive_info": archive_info,
         "summary": summary,
+        "scan": scan,
         "key_files": sorted(set(key_files)),
         "gradle": gradle,
         "manifest": manifest,
