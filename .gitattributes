@@ -2,3 +2,4 @@
 **/build/** linguist-generated
 **/coverage/** linguist-generated
 search/index.json linguist-generated
+**/search-index.json linguist-generated
