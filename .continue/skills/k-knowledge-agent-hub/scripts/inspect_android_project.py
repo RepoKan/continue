@@ -3,14 +3,20 @@
 Inspect an Android project directory or archive and emit a concise review baseline.
 
 Usage:
-  python scripts/inspect_android_project.py /path/to/project-or-archive --out /mnt/data/audit
+  python scripts/inspect_android_project.py /path/to/project-or-archive --out /private/path/audit
 
-Outputs:
+Supported inputs: a project directory, .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2,
+.tar.xz, or .txz. RAR archives are rejected because the script cannot enforce a
+write budget with external extractors.
+
+Outputs (written under the required --out directory, outside any Git checkout):
   android_project_audit.json
   android_project_audit.md
 
-The script intentionally uses only Python standard libraries. It does not build the
-project, modify source files, or print detected secret values.
+The script uses only Python standard libraries. It extracts archives into a fresh
+subdirectory under --out, writes the two audit reports, and never builds the project
+or modifies the original input files. It does not print detected secret values and
+redacts secret-like values before writing reports.
 """
 from __future__ import annotations
 
@@ -20,11 +26,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -38,9 +44,11 @@ TEXT_EXTS = {
     ".txt", ".md", ".json", ".yaml", ".yml", ".aidl", ".c", ".cpp", ".h", ".hpp"
 }
 MAX_TEXT_BYTES = 1_500_000
+MAX_TOTAL_TEXT_BYTES = 64 * 1024 * 1024
 MAX_SCAN_FILES = 12000
 MAX_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACT_ENTRIES = 200_000
+MAX_LIST_EXAMPLES = 100
 SECRET_PATTERNS = [
     re.compile(r"(?i)\b(api[_-]?key|secret|signkey|private[_-]?key|password|passwd|token)\b\s*[:=]"),
     re.compile(r"(?i)\b(merchant[_-]?id|terminal[_-]?id|tid|mid)\b\s*[:=]"),
@@ -58,6 +66,10 @@ def rel(path: Path, root: Path) -> str:
         return path.relative_to(root).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def is_text_path(path: Path) -> bool:
+    return path.suffix.lower() in TEXT_EXTS or path.name.endswith((".gradle", ".kts"))
 
 
 def is_safe_member(name: str) -> bool:
@@ -87,69 +99,82 @@ def _safe_target(extract_dir: Path, name: str) -> Path:
     return target
 
 
-def _verify_extracted_tree(extract_dir: Path) -> None:
-    base = extract_dir.resolve()
-    entries = 0
-    total = 0
-    for current, dirs, files in os.walk(base, followlinks=False):
-        for name in list(dirs) + files:
-            path = Path(current) / name
-            entries += 1
-            if entries > MAX_EXTRACT_ENTRIES:
-                raise RuntimeError(f"archive has too many entries: {entries}")
-            if path.is_symlink():
-                raise RuntimeError(f"archive extraction produced a symbolic link: {path}")
-            resolved = path.resolve()
-            if resolved != base and base not in resolved.parents:
-                raise RuntimeError(f"archive entry escapes extraction directory: {path}")
-            if not path.is_dir():
-                total += path.stat().st_size
-                if total > MAX_EXTRACT_BYTES:
-                    raise RuntimeError(f"archive expands to more than {MAX_EXTRACT_BYTES} bytes")
+def _is_inside_git_worktree(path: Path) -> bool:
+    resolved = path.resolve()
+    for current in [resolved, *resolved.parents]:
+        if (current / ".git").exists():
+            return True
+    return False
 
 
-def _rar_entry_count(input_path: Path) -> Optional[int]:
-    if shutil.which("bsdtar") is None:
-        return None
-    proc = subprocess.run(["bsdtar", "-tf", str(input_path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    if proc.returncode != 0:
-        return None
-    return len(proc.stdout.splitlines())
+def redact_text(value: str) -> str:
+    text = re.sub(
+        r"(?i)\b(api[_-]?key|secret|signkey|private[_-]?key|password|passwd|token)\b(\s*[:=]\s*)([^\s,;\"']+)",
+        r"\1\2<redacted>",
+        value,
+    )
+    text = re.sub(
+        r"(?i)\b(merchant[_-]?id|terminal[_-]?id|tid|mid)\b(\s*[:=]\s*)([^\s,;\"']+)",
+        r"\1\2<redacted>",
+        text,
+    )
+    text = re.sub(r"://[^/@\s]+@", "://<redacted>@", text)
+    text = re.sub(
+        r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----",
+        "<redacted-private-key>",
+        text,
+        flags=re.S,
+    )
+    return text
+
+
+def sanitize_for_report(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [sanitize_for_report(item) for item in value]
+    if isinstance(value, dict):
+        return {key: sanitize_for_report(item) for key, item in value.items()}
+    return value
 
 
 def extract_archive(input_path: Path, out_dir: Path) -> Tuple[Path, Dict[str, Any]]:
     archive_info: Dict[str, Any] = {"input_type": "archive", "archive": input_path.name, "extracted": False}
-    extract_dir = out_dir / "extracted_project"
-    if extract_dir.exists():
-        shutil.rmtree(extract_dir)
-    extract_dir.mkdir(parents=True, exist_ok=True)
-
     lower = input_path.name.lower()
-    if lower.endswith(".zip"):
-        with zipfile.ZipFile(input_path) as zf:
-            infos = zf.infolist()
-            names = [zi.filename for zi in infos]
-            archive_info["entries"] = len(infos)
-            _check_extract_budget(len(infos), sum(zi.file_size for zi in infos))
-            unsafe = [n for n in names if not is_safe_member(n)]
-            if unsafe:
-                raise RuntimeError(f"unsafe archive paths detected, example: {unsafe[0]}")
-            # 0o170000 masks the file type and 0o120000 is the unix mode for a symbolic link.
-            links = [zi.filename for zi in infos if ((zi.external_attr >> 16) & 0o170000) == 0o120000]
-            if links:
-                raise RuntimeError(f"unsafe archive member type detected, example: {links[0]}")
-            written = 0
-            for zi in infos:
-                target = _safe_target(extract_dir, zi.filename)
-                zf.extract(zi, extract_dir)
-                if not zi.is_dir():
-                    written += target.stat().st_size
-                    if written > MAX_EXTRACT_BYTES:
-                        raise RuntimeError(f"archive expands to more than {MAX_EXTRACT_BYTES} bytes")
-            archive_info["extracted"] = True
-        return extract_dir, archive_info
+    is_zip = lower.endswith(".zip")
+    is_tar = lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz"))
+    if lower.endswith(".rar"):
+        raise RuntimeError("RAR archives are not supported; supply a .zip or .tar archive instead")
+    if not is_zip and not is_tar:
+        raise RuntimeError(f"unsupported archive type: {input_path.name}")
 
-    if lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+    # A fresh directory owned by this invocation. Never delete a pre-existing directory.
+    extract_dir = Path(tempfile.mkdtemp(prefix="extracted_project_", dir=out_dir))
+    try:
+        if is_zip:
+            with zipfile.ZipFile(input_path) as zf:
+                infos = zf.infolist()
+                names = [zi.filename for zi in infos]
+                archive_info["entries"] = len(infos)
+                _check_extract_budget(len(infos), sum(zi.file_size for zi in infos))
+                unsafe = [n for n in names if not is_safe_member(n)]
+                if unsafe:
+                    raise RuntimeError(f"unsafe archive paths detected, example: {unsafe[0]}")
+                # 0o170000 masks the file type and 0o120000 is the unix mode for a symbolic link.
+                links = [zi.filename for zi in infos if ((zi.external_attr >> 16) & 0o170000) == 0o120000]
+                if links:
+                    raise RuntimeError(f"unsafe archive member type detected, example: {links[0]}")
+                written = 0
+                for zi in infos:
+                    target = _safe_target(extract_dir, zi.filename)
+                    zf.extract(zi, extract_dir)
+                    if not zi.is_dir():
+                        written += target.stat().st_size
+                        if written > MAX_EXTRACT_BYTES:
+                            raise RuntimeError(f"archive expands to more than {MAX_EXTRACT_BYTES} bytes")
+                archive_info["extracted"] = True
+            return extract_dir, archive_info
+
         with tarfile.open(input_path) as tf:
             members = tf.getmembers()
             archive_info["entries"] = len(members)
@@ -182,36 +207,9 @@ def extract_archive(input_path: Path, out_dir: Path) -> Tuple[Path, Dict[str, An
                         raise RuntimeError(f"archive expands to more than {MAX_EXTRACT_BYTES} bytes")
             archive_info["extracted"] = True
         return extract_dir, archive_info
-
-    if lower.endswith(".rar"):
-        commands = [
-            ["bsdtar", "-xf", str(input_path), "-C", str(extract_dir)],
-            ["unar", "-q", "-o", str(extract_dir), str(input_path)],
-            ["unrar", "x", "-o+", str(input_path), str(extract_dir)],
-            ["7z", "x", f"-o{extract_dir}", str(input_path)],
-        ]
-        errors: List[str] = []
-        entries = _rar_entry_count(input_path)
-        if entries is not None:
-            archive_info["entries"] = entries
-            _check_extract_budget(entries, 0)
-        for cmd in commands:
-            if shutil.which(cmd[0]) is None:
-                continue
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if proc.returncode == 0:
-                try:
-                    _verify_extracted_tree(extract_dir)
-                except RuntimeError:
-                    shutil.rmtree(extract_dir, ignore_errors=True)
-                    raise
-                archive_info["extracted"] = True
-                archive_info["extractor"] = cmd[0]
-                return extract_dir, archive_info
-            errors.append(f"{cmd[0]} exit {proc.returncode}: {proc.stdout[-500:]}")
-        raise RuntimeError("rar archive provided but no working extractor was available. " + " | ".join(errors))
-
-    raise RuntimeError(f"unsupported archive type: {input_path.name}")
+    except Exception:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        raise
 
 
 def select_project_root(base: Path) -> Path:
@@ -259,7 +257,7 @@ def iter_project_files(root: Path, state: Optional[Dict[str, Any]] = None) -> It
 
 
 def read_text(path: Path, limit: int = MAX_TEXT_BYTES, skipped: Optional[List[Dict[str, str]]] = None) -> Optional[str]:
-    if path.suffix.lower() not in TEXT_EXTS and not path.name.endswith((".gradle", ".kts")):
+    if not is_text_path(path):
         return None
     try:
         with path.open("rb") as handle:
@@ -295,6 +293,18 @@ def all_matches(patterns: List[str], text: str) -> List[str]:
     return sorted(set(v for v in values if v))
 
 
+def sanitize_jvm_args(value: str) -> str:
+    tokens: List[str] = []
+    for token in value.split():
+        if "=" in token and token.startswith("-D"):
+            name = token.split("=", 1)[0]
+            if re.search(r"(?i)(password|passwd|secret|token|key|credential|auth)", name):
+                tokens.append(f"{name}=<redacted>")
+                continue
+        tokens.append(token)
+    return redact_text(" ".join(tokens))
+
+
 def parse_gradle(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
     gradle: Dict[str, Any] = {
         "files": [],
@@ -312,7 +322,8 @@ def parse_gradle(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
             continue
         gradle["files"].append(rel_path)
         if rel_path.endswith(("settings.gradle", "settings.gradle.kts")):
-            gradle["modules"].extend(all_matches([r"include\s*\(?\s*['\"](:[^'\"]+)['\"]"], text))
+            for match in re.finditer(r"\binclude\s*\(?([^\n\)]*)", text):
+                gradle["modules"].extend(re.findall(r"['\"](:[^'\"]+)['\"]", match.group(1)))
         if rel_path.endswith(("build.gradle", "build.gradle.kts")):
             gradle["plugins"].extend(all_matches([
                 r"id\s*\(?\s*['\"]([^'\"]+)['\"]",
@@ -358,7 +369,10 @@ def parse_gradle(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
                 key, value = line.split("=", 1)
                 key = key.strip()
                 if key in {"android.useAndroidX", "android.enableJetifier", "org.gradle.jvmargs", "kotlin.code.style", "android.nonTransitiveRClass"}:
-                    gradle["properties_of_interest"][key] = value.strip()
+                    value = value.strip()
+                    if key == "org.gradle.jvmargs":
+                        value = sanitize_jvm_args(value)
+                    gradle["properties_of_interest"][key] = value
 
     for key in ("modules", "plugins", "dependencies", "local_aars", "files"):
         gradle[key] = sorted(set(gradle[key]))
@@ -371,8 +385,18 @@ def parse_manifest(root: Path, text_by_file: Dict[str, str]) -> Dict[str, Any]:
     result: Dict[str, Any] = {"files": [rel(p, root) for p in manifests], "main": None}
     if not manifests:
         return result
-    main = root / "app" / "src" / "main" / "AndroidManifest.xml"
-    manifest = main if main.exists() else manifests[0]
+    main_candidates = [
+        p for p in manifests
+        if p.relative_to(root).parts[-3:] == ("src", "main", "AndroidManifest.xml")
+    ]
+    app_manifest = root / "app" / "src" / "main" / "AndroidManifest.xml"
+    if len(main_candidates) == 1:
+        manifest = main_candidates[0]
+    elif main_candidates:
+        manifest = app_manifest if app_manifest in main_candidates else sorted(main_candidates)[0]
+        result["main_manifests"] = [rel(p, root) for p in sorted(main_candidates)]
+    else:
+        manifest = app_manifest if app_manifest.exists() else manifests[0]
     text = read_text(manifest) or ""
     details: Dict[str, Any] = {"path": rel(manifest, root)}
     try:
@@ -448,9 +472,16 @@ def inspect_sources(root: Path, text_by_file: Dict[str, str], file_sizes: Dict[s
         if size > 5 * 1024 * 1024:
             source["large_files"].append({"path": rel_path, "size_bytes": size})
 
+    counts: Dict[str, int] = {}
     for key, value in list(source.items()):
-        if isinstance(value, list) and key != "large_files":
-            source[key] = sorted(set(value))[:100]
+        if isinstance(value, list) and key not in {"large_files", "top_packages"}:
+            unique = sorted(set(value))
+            counts[key] = len(unique)
+            source[key] = unique[:MAX_LIST_EXAMPLES]
+    counts["large_files"] = len(source["large_files"])
+    source["large_files"] = sorted(source["large_files"], key=lambda item: item["path"])[:MAX_LIST_EXAMPLES]
+    source["detected_counts"] = counts
+    source["retained_limit"] = MAX_LIST_EXAMPLES
     source["top_packages"] = [{"package": p, "files": c} for p, c in package_counter.most_common(20)]
     return source
 
@@ -461,6 +492,7 @@ def make_recommendations(audit: Dict[str, Any]) -> List[Dict[str, str]]:
     android = gradle.get("android", {})
     manifest = ((audit.get("manifest") or {}).get("main") or {})
     source = audit.get("source", {})
+    counts = source.get("detected_counts") or {}
 
     def add(area: str, severity: str, message: str) -> None:
         recs.append({"area": area, "severity": severity, "message": message})
@@ -477,10 +509,12 @@ def make_recommendations(audit: Dict[str, Any]) -> List[Dict[str, str]]:
         add("sunmi", "medium", "sunmi references were found but no obvious sunmi/paylib dependency was detected; verify local aar or maven dependency.")
     if manifest.get("allow_backup") in {None, "true", "True"}:
         add("security", "medium", "android:allowBackup is missing or true; payment apps usually require explicit backup policy review.")
-    if source.get("risk_files"):
-        add("security", "high", f"possible hardcoded secrets or payment identifiers detected in {len(source['risk_files'])} file(s); inspect and move values to secure configuration.")
-    if source.get("pan_like_test_data_files"):
-        add("pci", "high", f"pan-like numeric data detected in {len(source['pan_like_test_data_files'])} source/config file(s); confirm values are masked test data and never log/store real PAN.")
+    risk_count = counts.get("risk_files", len(source.get("risk_files") or []))
+    if risk_count:
+        add("security", "high", f"possible hardcoded secrets or payment identifiers detected in {risk_count} file(s); inspect and move values to secure configuration.")
+    pan_count = counts.get("pan_like_test_data_files", len(source.get("pan_like_test_data_files") or []))
+    if pan_count:
+        add("pci", "high", f"pan-like numeric data detected in {pan_count} source/config file(s); confirm values are masked test data and never log/store real PAN.")
     if source.get("serial_transport_files"):
         add("architecture", "medium", "serial transport code detected; keep byte transport, protocol framing, and payment business logic separated.")
     if not any(str(p).endswith("gradlew") or str(p).endswith("gradlew.bat") for p in audit.get("key_files", [])):
@@ -501,7 +535,7 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
     summary = audit.get("summary", {})
     lines.append("## Summary")
     lines.append("")
-    for key in ["total_files", "total_size_bytes", "kotlin_files", "java_files", "xml_files", "gradle_files"]:
+    for key in ["files_scanned", "total_size_bytes", "kotlin_files", "kotlin_script_files", "java_files", "xml_files", "gradle_files"]:
         lines.append(f"- {key}: {summary.get(key, 0)}")
     lines.append("")
 
@@ -511,6 +545,7 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
         lines.append("")
         lines.append(f"- files scanned: {scan.get('files_scanned', 0)} (file limit {scan.get('max_scan_files')})")
         lines.append(f"- scan status: {'PARTIAL' if scan.get('partial') else 'COMPLETE'}")
+        lines.append(f"- text bytes retained: {scan.get('total_text_bytes', 0)} (limit {scan.get('max_total_text_bytes')})")
         if scan.get("truncated_at_scan_limit"):
             lines.append(f"- file limit reached: files after {scan.get('max_scan_files')} were not scanned")
         skipped_files = scan.get("skipped_files") or []
@@ -554,6 +589,7 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
     lines.append("")
 
     source = audit.get("source", {})
+    counts = source.get("detected_counts") or {}
     lines.append("## Source Signals")
     lines.append("")
     signals = [
@@ -568,10 +604,13 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
     ]
     for key, label in signals:
         values = source.get(key) or []
-        lines.append(f"### {label} ({len(values)})")
+        total = counts.get(key, len(values))
+        lines.append(f"### {label} ({total})")
         if values:
             for item in values[:20]:
                 lines.append(f"- `{item}`")
+            if total > min(len(values), 20):
+                lines.append(f"- ... showing {min(len(values), 20)} of {total} detected; lists are capped at {source.get('retained_limit', MAX_LIST_EXAMPLES)}")
         else:
             lines.append("- none detected")
         lines.append("")
@@ -597,18 +636,29 @@ def write_markdown(audit: Dict[str, Any], out_path: Path) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect an Android project directory or archive.")
-    parser.add_argument("input", help="Android project directory or .zip/.tar/.rar archive")
-    parser.add_argument("--out", default="android_project_audit_out", help="output directory")
+    parser = argparse.ArgumentParser(description="Inspect an Android project directory or .zip/.tar archive.")
+    parser.add_argument("input", help="Android project directory or .zip/.tar archive")
+    parser.add_argument("--out", required=True, help="private output directory outside any Git checkout")
     args = parser.parse_args(argv)
 
     input_path = Path(args.input).expanduser().resolve()
     out_dir = Path(args.out).expanduser().resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
 
     if not input_path.exists():
         print(f"input not found: {input_path}", file=sys.stderr)
         return 2
+
+    if _is_inside_git_worktree(out_dir):
+        print("refusing to write audit output inside a Git checkout; choose a private path outside the repository", file=sys.stderr)
+        return 2
+
+    json_path = out_dir / "android_project_audit.json"
+    md_path = out_dir / "android_project_audit.md"
+    if json_path.exists() or md_path.exists():
+        print("refusing to overwrite existing audit report; choose a fresh --out directory", file=sys.stderr)
+        return 2
+
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     archive_info: Dict[str, Any] = {"input_type": "directory"}
     try:
@@ -626,6 +676,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     text_by_file: Dict[str, str] = {}
     key_files: List[str] = []
     total_size = 0
+    total_text_bytes = 0
     scan_state: Dict[str, Any] = {}
     skipped_files: List[Dict[str, str]] = []
 
@@ -641,9 +692,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         file_exts[suffix] += 1
         if path.name in {"settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew", "gradlew.bat", "gradle.properties", "libs.versions.toml", "AndroidManifest.xml", "proguard-rules.pro", "config.toml"}:
             key_files.append(relative)
+        if is_text_path(path) and size <= MAX_TEXT_BYTES:
+            remaining = MAX_TOTAL_TEXT_BYTES - total_text_bytes
+            if remaining <= 0 or size > remaining:
+                skipped_files.append({"path": str(path), "reason": "aggregate_text_budget"})
+                continue
         text = read_text(path, skipped=skipped_files)
         if text is not None:
             text_by_file[relative] = text
+            total_text_bytes += size
 
     for item in skipped_files:
         item["path"] = rel(Path(item["path"]), root)
@@ -654,6 +711,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     scan = {
         "max_scan_files": MAX_SCAN_FILES,
         "max_text_bytes": MAX_TEXT_BYTES,
+        "max_total_text_bytes": MAX_TOTAL_TEXT_BYTES,
+        "total_text_bytes": total_text_bytes,
         "files_scanned": len(file_sizes),
         "truncated_at_scan_limit": bool(scan_state.get("truncated")),
         "skipped_files": skipped_files,
@@ -661,16 +720,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
     scan["partial"] = bool(scan["truncated_at_scan_limit"] or skipped_files)
     summary = {
-        "total_files": len(file_sizes),
+        "files_scanned": len(file_sizes),
         "total_size_bytes": total_size,
-        "kotlin_files": file_exts.get(".kt", 0) + file_exts.get(".kts", 0),
+        "kotlin_files": file_exts.get(".kt", 0),
+        "kotlin_script_files": file_exts.get(".kts", 0),
         "java_files": file_exts.get(".java", 0),
         "xml_files": file_exts.get(".xml", 0),
         "gradle_files": sum(1 for p in file_sizes if p.endswith((".gradle", ".gradle.kts"))),
         "extensions": dict(file_exts.most_common(25)),
     }
     audit: Dict[str, Any] = {
-        "audit_version": "1.0.0",
+        "audit_version": "1.1.0",
         "generated_at": now_iso(),
         "input": str(input_path),
         "project_root": str(root),
@@ -683,9 +743,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         "source": source,
     }
     audit["recommendations"] = make_recommendations(audit)
+    audit = sanitize_for_report(audit)
 
-    json_path = out_dir / "android_project_audit.json"
-    md_path = out_dir / "android_project_audit.md"
     json_path.write_text(json.dumps(audit, indent=2, ensure_ascii=False), encoding="utf-8")
     write_markdown(audit, md_path)
     print(f"wrote {json_path}")

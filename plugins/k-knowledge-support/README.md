@@ -15,6 +15,18 @@ service or add a user interface.
   ref/SHA, pull request, Actions/CI, mergeability, head-validation, artifact,
   connector, and rollback problems using exact repository evidence and safe
   mutation gates.
+- `enter` — entry gate that collects exact repository/ref/SHA evidence, applies
+  available governance and public-data boundaries, and routes to the right
+  workflow. Governance files absent from the checkout must be supplied before
+  gate-dependent writes.
+- `edc-android-pos-code-assistant` — Android POS/EDC engineering workflow for
+  Kotlin/Java, SUNMI/Verifone devices, ISO8583/EMV/TLE, serial transport, and
+  settlement/reversal review.
+- `ktc-payment-inspector` — Production change-control review for KTC payment
+  changes with evidence gates and one controlled final verdict.
+- `k-knowledge-agent-hub` — routes Android APK review, payment system analysis,
+  and external MCP/local-AI boundaries. The external MCP server, MCP config, and
+  AMD local-AI installer are not shipped in this repository.
 
 ## Payment governance
 

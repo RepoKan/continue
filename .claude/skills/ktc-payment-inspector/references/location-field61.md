@@ -42,7 +42,7 @@ After the first `TransactionLocationSnapshot` is committed:
 - Do not let a late callback replace the committed snapshot.
 - Reuse the same snapshot for classification, D1/D2 comparison, Field 61, policy evaluation, 0200, and any eventual 0100.
 
-Flag a second acquisition as `BLOCK - BUSINESS RULE VIOLATION` unless higher-authority Production evidence explicitly changes the rule.
+Flag a second acquisition as `BLOCK - BUSINESS RULE VIOLATION` unless higher-authority Production evidence explicitly changes the rule. When a confirmed BLOCK violation and an unproven-impact HOLD condition both apply to the same change, return `BLOCK - BUSINESS RULE VIOLATION` as the single final verdict and keep both findings in the report.
 
 ## UNKNOWN_AREA classification
 

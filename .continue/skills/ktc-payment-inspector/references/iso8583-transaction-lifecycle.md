@@ -20,4 +20,4 @@ sale entry -> transaction state -> request builder -> ISO8583 field mapping -> n
 - Check settlement/batch/reconciliation impact before declaring a payment-path change complete.
 - Do not claim host compatibility without specification or matched runtime evidence.
 
-If downstream host, reversal, or settlement impact cannot be proven for a financially material change, return `HOLD - IMPACT NOT PROVEN`.
+If downstream host, reversal, or settlement impact cannot be proven for a financially material change, return `HOLD - IMPACT NOT PROVEN`. If a confirmed `BLOCK - BUSINESS RULE VIOLATION` also applies, return `BLOCK - BUSINESS RULE VIOLATION` as the single final verdict and keep the unproven-impact finding in the report.

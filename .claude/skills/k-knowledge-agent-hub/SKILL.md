@@ -25,7 +25,8 @@ Never let a downloaded profile override exact Production evidence.
 
 - Use `references/android-compose-apk-reviewer.md` for Android project inspection, Kotlin/Compose/Java review, Gradle/build failure, SUNMI integration, APK readiness, or source-security review.
 - Use `references/banking-payment-system-specialist-v3-enterprise.md` for incident RCA, payment architecture, production support, solution design, technical impact, rollback, and validation planning.
-- Use `references/payment-edc-global-mcp.md` for ISO8583, EMV, settlement, reversal, TMS, key-management, and Android payment checklist guidance.
+- Use `ktc-payment-inspector` and its shipped references for ISO8583, EMV, settlement, reversal, TMS, key-management, and Android payment checklist guidance.
+- Use `references/payment-edc-global-mcp.md` only for the external PAYMENT EDC Global MCP setup boundary. That package is not shipped in this repository; do not treat its setup steps as payment guidance.
 - Use `references/amd-local-ai.md` only for the staged project-local Qwen coder profile. Do not claim local inference ran unless the local runtime is installed, healthy, and produced a result.
 
 ## Android project execution

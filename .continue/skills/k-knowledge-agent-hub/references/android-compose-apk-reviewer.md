@@ -21,15 +21,18 @@ Do not claim a project is APK-ready unless a Gradle build actually produced an A
 
 2. **Run a baseline inspection when project files are available**
 
-   - Use `scripts/inspect_android_project.py` on the project archive or extracted root.
+   - Run the commands from the skill root directory. Use `scripts/inspect_android_project.py` on the project archive or extracted root with an output directory outside any Git checkout.
    - Review `android_project_audit.md` first for a concise summary, then `android_project_audit.json` for exact file lists.
+   - The inspector caps source lists at 100 examples and scans at 12,000 files, and records skipped files or partial scans. Treat capped lists and partial scans as incomplete evidence and review the full source when needed.
    - Use the script output to decide which files to open next. Do not treat automatic findings as final proof; verify important findings in source.
 
-   Example:
+   Example (run from the skill root):
 
    ```bash
    python scripts/inspect_android_project.py /mnt/data/project.zip --out /mnt/data/project_audit
    ```
+
+   After inspection, read `project_root` from `android_project_audit.json` and pass that exact path to the build helper. This also works when the archive has a top-level project directory.
 
 3. **Review build readiness**
 
@@ -37,10 +40,10 @@ Do not claim a project is APK-ready unless a Gradle build actually produced an A
    - For build failures, identify the first real error and fix that before addressing downstream symptoms.
    - If a build is appropriate, use `scripts/run_gradle_build.sh` or run Gradle directly with `--stacktrace` and capture the log.
 
-   Example:
+   Example (run from the skill root):
 
    ```bash
-   bash scripts/run_gradle_build.sh /mnt/data/project :app:assembleDebug
+   bash scripts/run_gradle_build.sh "<project_root from android_project_audit.json>" :app:assembleDebug
    ```
 
 4. **Review source and architecture**
@@ -71,10 +74,9 @@ Do not claim a project is APK-ready unless a Gradle build actually produced an A
 
 Load these only when relevant:
 
-- `references/android-review-checklist.md` for full Kotlin/Compose, Gradle, Sunmi/POS, security, database, and config review criteria.
-- `references/apk-readiness.md` when the user asks for final APK readiness, release build, signing, or hardware validation.
-- `references/output-templates.md` when structuring project reviews, build failure analyses, RCA, developer tasks, or config reviews.
-- `references/domain-notes.md` for compact POS/EDC, Sunmi PaySDK, serial/BLE/Wi-Fi/cradle, and transaction-correctness reminders.
+- `references/banking-payment-system-specialist-v3-enterprise.md` for review output structure, RCA, developer tasks, validation planning, and rollback notes.
+- `references/agent-tool-registry.md` for the external tool boundaries and registration status.
+- The `ktc-payment-inspector` skill references for payment, EMV/CTLS, ISO8583, TLE/TMS, and transaction-lifecycle checks.
 
 ## Output rules
 
@@ -96,7 +98,7 @@ When asked to configure or review `config.toml`:
 
 ## Final APK handoff
 
-Use the final handoff format from `references/apk-readiness.md`. Always distinguish:
+Report the final handoff status and always distinguish:
 
 - build success in the local environment,
 - APK file created,

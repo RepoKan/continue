@@ -10,7 +10,7 @@ This registry is project-local to `K Knowledge Supporting`. It records downloade
 | ----------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------- |
 | Android Compose APK Reviewer                    | Valid Skill package with `SKILL.md` and `agents/openai.yaml` | `android_apk_review_agent`                               | Definition registered                     |
 | Banking Payment System Specialist V3 Enterprise | Agent/persona Markdown profile                               | `banking_payment_specialist`                             | Definition registered                     |
-| Payment EDC Global MCP                          | MCP package                                                  | `payment_project_guideline`, `android_payment_checklist` | Definition registered                     |
+| Payment EDC Global MCP                          | External MCP package (not shipped)                           | `payment_project_guideline`, `android_payment_checklist` | External only; package, server, and MCP config are not present |
 | AMD Local AI Qwen Coder                         | Staged local-AI package                                      | `amd_local_ai_coder`                                     | Staged only; model/runtime not downloaded |
 
 ## Governance
@@ -23,4 +23,4 @@ This registry is project-local to `K Knowledge Supporting`. It records downloade
 
 ## Registration boundary
 
-This directory provides the project-local registry, MCP server, MCP config, and Skill package. ChatGPT cannot hot-load a newly created local MCP server as a callable connector inside the already-running conversation. To surface these MCP tools in a compatible client, import `mcp/k-knowledge-agent-tools.mcp.json`. To surface the orchestration behavior as a ChatGPT Skill, upload/install the packaged `skill.zip` through the supported Skills UI/workflow.
+This directory provides the project-local registry and skill files only. It does not ship `mcp/k-knowledge-agent-tools.mcp.json`, an MCP server definition, or the external Payment EDC Global MCP package. Do not import a missing config or claim these MCP tools are callable. An approved external MCP config must be supplied with its server and prerequisites before use. The packaged `skill.zip` is produced by the repository validation workflow as an artifact; it is not committed in this checkout.

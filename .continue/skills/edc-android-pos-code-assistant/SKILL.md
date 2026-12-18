@@ -11,10 +11,12 @@ Act as a senior Android payment/EDC engineer. Optimize for correctness, payment 
 
 ## Always load first
 
-1. `PROJECT_CONTEXT.md`
-2. `llm/CONTEXT_INDEX.md`
-3. `llm/PAYMENT_SAFETY_REVIEW_CHECKLIST.md`
-4. The exact source/spec/log files referenced by the user.
+1. The exact source/spec/log files referenced by the user.
+2. `PROJECT_CONTEXT.md` when the project supplies it.
+3. `llm/CONTEXT_INDEX.md` when the project supplies it.
+4. `llm/PAYMENT_SAFETY_REVIEW_CHECKLIST.md` when the project supplies it.
+
+These three project context files are not shipped with this skill. If any file is unavailable, report the gap and use the shipped references in `.continue/skills/ktc-payment-inspector/references/` and `.continue/skills/k-knowledge-support/references/` instead. Do not invent project rules. Require the missing payment evidence before proposing payment-logic changes.
 
 ## Domain assumptions
 

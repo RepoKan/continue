@@ -92,6 +92,11 @@ jobs:
                   die(f'missing {path.relative_to(root)}')
               return path.read_text(encoding='utf-8')
 
+          def read_bytes(path):
+              if not path.is_file():
+                  die(f'missing {path.relative_to(root)}')
+              return path.read_bytes()
+
           source_skills_root = root / '.continue/skills'
           plugin_skills_root = plugin_root / 'skills'
           source_skill_names = sorted(
@@ -110,10 +115,18 @@ jobs:
               source_files = sorted(
                   path.relative_to(source_dir).as_posix()
                   for path in source_dir.rglob('*')
-                  if path.is_file()
+                  if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc'
               )
+              packaged_files = sorted(
+                  path.relative_to(packaged_dir).as_posix()
+                  for path in packaged_dir.rglob('*')
+                  if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc'
+              )
+              unexpected = sorted(set(packaged_files) - set(source_files) - {'agents/openai.yaml'})
+              if unexpected:
+                  die(f'unexpected packaged files for {skill_name}: {unexpected}')
               for rel in source_files:
-                  if read(source_dir / rel) != read(packaged_dir / rel):
+                  if read_bytes(source_dir / rel) != read_bytes(packaged_dir / rel):
                       die(f'packaged skill differs: {skill_name}/{rel}')
               read(packaged_dir / 'agents/openai.yaml')
               print(f'VALID: packaged {skill_name} ({len(source_files)} source files)')

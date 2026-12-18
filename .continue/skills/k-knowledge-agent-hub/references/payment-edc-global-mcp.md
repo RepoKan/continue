@@ -1,23 +1,13 @@
 # PAYMENT EDC Global MCP
 
-Starter MCP setup for Android Studio / AI assistant use across PAYMENT, POS, and EDC projects.
+## Availability
 
-## Install
+The external PAYMENT EDC Global MCP package, its server, and its `payment-edc-global.mcp.json` client config are not shipped in this repository. Do not run `npm install`, `npm start`, or import commands from this page against this checkout.
 
-```bash
-npm install
-```
+## Payment guidance
 
-## Run
+This page gives no protocol rules. For ISO8583, EMV/CTLS, settlement, reversal, TMS, key-management, and Android payment review guidance, use the `ktc-payment-inspector` skill and its shipped references.
 
-```bash
-npm start
-```
+## External setup boundary
 
-## Import
-
-Use `payment-edc-global.mcp.json` in your MCP client. If absolute path is required, change:
-
-```json
-"args": ["/absolute/path/payment-edc-mcp-server.js"]
-```
+If an approved external copy of the MCP server and client config is provided, record its approved source location and working directory before setup. MCP transport or setup does not override Production source, approved specifications, or runtime evidence.
