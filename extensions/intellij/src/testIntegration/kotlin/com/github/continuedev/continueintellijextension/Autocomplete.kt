@@ -2,6 +2,7 @@ package com.github.continuedev.continueintellijextension
 
 import com.automation.remarks.junit5.Video
 import com.intellij.driver.sdk.ui.components.*
+import com.intellij.driver.sdk.ui.components.elements.waitForNoOpenedDialogs
 import com.intellij.driver.sdk.wait
 import com.intellij.driver.sdk.waitForIndicators
 import com.intellij.ide.starter.driver.engine.runIdeWithDriver
@@ -82,7 +83,8 @@ class Autocomplete {
                             "Autocomplete response never appeared after $maxAttempts attempts. " +
                                 "Editor contains: \"$text\". " +
                                 "Core binary check: ${coreBinaryCheck()}; " +
-                                "core log tail: ${coreLogTail()}"
+                                "core log tail: ${coreLogTail()}; " +
+                                "idea log tail: ${ideaLogTail()}"
                         )
                     }
                 }
@@ -115,9 +117,9 @@ class Autocomplete {
 
     /**
      * Core writes its log under $CONTINUE_GLOBAL_DIR/logs/core.log (the test task
-     * points CONTINUE_GLOBAL_DIR at the checked-in test-continue directory).
-     * Its tail usually names the exact failure (config parse error, provider
-     * error, wasm abort, etc.).
+     * points CONTINUE_GLOBAL_DIR at the checked-in test-continue directory), but
+     * some setups fall back to $HOME/.continue/logs/core.log. Its tail usually
+     * names the exact failure (config parse error, provider error, wasm abort).
      */
     private fun coreLogTail(): String {
         return try {
@@ -125,11 +127,48 @@ class Autocomplete {
                 System.getenv("CONTINUE_GLOBAL_DIR")
                     ?: File(System.getProperty("user.dir"), "src/testIntegration/kotlin/com/github/continuedev/continueintellijextension/test-continue").path
             )
-            val coreLog = File(globalDir, "logs/core.log")
-            if (coreLog.exists()) {
-                coreLog.readLines().takeLast(30).joinToString(" | ")
+            val candidates = listOf(
+                File(globalDir, "logs/core.log"),
+                File(System.getProperty("user.home"), ".continue/logs/core.log"),
+                File(System.getProperty("user.home"), ".continue/index/logs/core.log"),
+            )
+            val coreLog = candidates.firstOrNull { it.exists() }
+            if (coreLog != null) {
+                "${coreLog.path}: " + coreLog.readLines().takeLast(30).joinToString(" | ")
             } else {
-                "no core.log at ${coreLog.path} (dir: ${globalDir.listFiles()?.joinToString(", ") { it.name }.orEmpty()})"
+                "no core.log in ${candidates.map { it.path }} (global dir: ${globalDir.listFiles()?.joinToString(", ") { it.name }.orEmpty()}; home: ${File(System.getProperty("user.home"), ".continue").listFiles()?.joinToString(", ") { it.name }.orEmpty()})"
+            }
+        } catch (e: Exception) {
+            "error: ${e.message}"
+        }
+    }
+
+    /**
+     * The IDE sandbox idea.log names plugin startup problems (core spawn
+     * failures, config errors, extension activation crashes). Starter-based
+     * runs (runIdeWithDriver) write it under the IDE tests dir
+     * (out/ide-tests/tests/IC-<build>/<name>/log), not the plugin sandbox.
+     */
+    private fun ideaLogTail(): String {
+        return try {
+            val logDirs = listOf(
+                File("out/ide-tests/tests"),
+                File("build/idea-sandbox"),
+            )
+            val ideaLog = logDirs.flatMap { root ->
+                if (root.exists()) root.walkTopDown().filter { it.isFile && it.name == "idea.log" } else emptySequence()
+            }.maxByOrNull { it.lastModified() }
+            if (ideaLog != null) {
+                ideaLog.readLines()
+                    .filter {
+                        it.contains("continue", ignoreCase = true) ||
+                            it.contains("ERROR") ||
+                            it.contains("unexpected")
+                    }
+                    .takeLast(40)
+                    .joinToString(" | ")
+            } else {
+                "no idea.log under ${logDirs.map { it.path }}"
             }
         } catch (e: Exception) {
             "error: ${e.message}"
