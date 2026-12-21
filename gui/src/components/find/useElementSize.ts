@@ -1,4 +1,4 @@
-import { RefObject, useCallback, useEffect, useState } from "react";
+import { RefObject, useCallback, useEffect, useRef, useState } from "react";
 
 interface ElementSize {
   clientWidth: number;
@@ -24,21 +24,27 @@ export const useElementSize = (
     isResizing: false,
   });
 
+  // Track the pending debounce timer so it can be cancelled on rapid updates
+  // and on unmount. A timer that fires after unmount updates state on a torn
+  // down environment (for example in tests).
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // Debounced update function
   const debouncedSetSize = useCallback(
     (measurements: Omit<ElementSize, "isResizing">) => {
-      let timeoutId: NodeJS.Timeout;
+      if (timeoutRef.current !== null) {
+        clearTimeout(timeoutRef.current);
+      }
 
       setSize((prev) => ({ ...prev, isResizing: true }));
 
-      timeoutId = setTimeout(() => {
+      timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
         setSize({
           ...measurements,
           isResizing: false,
         });
       }, debounceMs);
-
-      return () => clearTimeout(timeoutId);
     },
     [debounceMs],
   );
@@ -74,6 +80,10 @@ export const useElementSize = (
     // Cleanup
     return () => {
       resizeObserver.disconnect();
+      if (timeoutRef.current !== null) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
     };
   }, [ref, debouncedSetSize]);
 
