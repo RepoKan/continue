@@ -24,7 +24,8 @@ function isSkippable(ref: string): boolean {
   const r = ref.trim();
   if (!r) return true;
   if (r.startsWith("#")) return true;
-  if (/^(https?:|\/\/|mailto:|tel:|javascript:|data:|blob:)/i.test(r)) return true;
+  if (/^(https?:|\/\/|mailto:|tel:|javascript:|data:|blob:)/i.test(r))
+    return true;
   return false;
 }
 
@@ -78,12 +79,19 @@ function extractRefs(html: string): { attr: string; ref: string }[] {
 
 function main() {
   if (!fs.existsSync(OUT_DIR)) {
-    console.error(`out/ directory not found at ${OUT_DIR}. Run \`npm run build\` first.`);
+    console.error(
+      `out/ directory not found at ${OUT_DIR}. Run \`npm run build\` first.`,
+    );
     process.exit(1);
   }
 
   const htmlFiles = walk(OUT_DIR, ".html");
-  const broken: { page: string; attr: string; ref: string; resolved: string }[] = [];
+  const broken: {
+    page: string;
+    attr: string;
+    ref: string;
+    resolved: string;
+  }[] = [];
   let checked = 0;
 
   for (const htmlFile of htmlFiles) {
@@ -104,7 +112,9 @@ function main() {
     }
   }
 
-  console.log(`Checked ${checked} internal references across ${htmlFiles.length} pages.`);
+  console.log(
+    `Checked ${checked} internal references across ${htmlFiles.length} pages.`,
+  );
 
   if (broken.length === 0) {
     console.log("No broken internal links or missing assets found.");

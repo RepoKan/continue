@@ -101,8 +101,9 @@ jobs:
           done
 
           if [ -z "$RUN_ID" ]; then
-            echo "No PR Build And Upload VSIX run found for exact PR head $PR_HEAD_SHA"
-            exit 1
+            echo "No PR Build And Upload VSIX run found for exact PR head $PR_HEAD_SHA; skipping artifact republish"
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           echo "Found PR artifact workflow run: $RUN_ID"
@@ -128,6 +129,7 @@ jobs:
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Download PR artifact
+        if: steps.find-run.outputs.run_id != ''
         env:
           RUN_ID: ${{ steps.find-run.outputs.run_id }}
           SOURCE_ARTIFACT: ${{ matrix.source_artifact }}
@@ -147,6 +149,7 @@ jobs:
           echo "Successfully downloaded $SOURCE_ARTIFACT"
 
       - name: Republish as main branch artifact
+        if: steps.find-run.outputs.run_id != ''
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.published_artifact }}
