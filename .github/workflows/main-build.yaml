@@ -55,14 +55,16 @@ jobs:
           fi
 
           if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "Could not resolve a valid PR number"
-            exit 1
+            echo "Commit is not associated with a merged PR; skipping artifact republish"
+            echo "pr_number=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           echo "Found PR number: $PR_NUMBER"
           echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
       - name: Find and wait for exact PR artifact workflow run
+        if: steps.get-pr.outputs.pr_number != ''
         id: find-run
         env:
           PR_NUMBER: ${{ steps.get-pr.outputs.pr_number }}
