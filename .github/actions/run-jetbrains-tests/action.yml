@@ -137,8 +137,10 @@ runs:
         mkdir -p build/reports
         # Sandbox logs live under build/idea-sandbox/IC-<version>/{system,config}/log
         # depending on the IDE/test framework version; copy whatever exists.
-        for dir in $(find build/idea-sandbox -maxdepth 3 -type d -name log 2>/dev/null); do
-          cp -r "$dir" build/reports/"$(echo $dir | tr '/' '_')"
+        for dir in $(find build/idea-sandbox -maxdepth 3 -type d -name log 2>/dev/null) build/testIntegration/idea-sandbox/system/log; do
+          if [ -d "$dir" ]; then
+            cp -r "$dir" build/reports/"$(echo $dir | tr '/' '_')"
+          fi
         done
         # Starter-based integration tests (runIdeWithDriver) keep IDE logs under
         # out/ide-tests/tests/<IC-build>/testExample/log. The Starter writes this at
