@@ -49,11 +49,5 @@ jobs:
           git rm .github/workflows/tmp-lockfile-update.yml
           git add extensions/vscode/package.json extensions/vscode/package-lock.json
           git diff --cached --stat
-          git commit -m "fix(ci): override node-gyp to 11.5.0 for the VS Code extension install
-
-node-gyp 8.4.1 generates a VS 2022 project that node-gyp 11.5.0 no longer
-produces; the old project fails on windows-2022 with MSBuild error MSB6006
-(llvm-lib.exe exited with code 1). Add a node-gyp override for the VS Code
-extension workspace and regenerate package-lock.json. Remove the temporary
-workflow used to generate this commit."
+          git commit -m "fix(ci): override node-gyp to 11.5.0 for the VS Code extension install" -m "node-gyp 8.4.1 generates a VS 2022 project that fails on windows-2022 with MSBuild error MSB6006 (llvm-lib.exe exited with code 1). Add a node-gyp override for the VS Code extension workspace and regenerate package-lock.json. Remove the temporary workflow used to generate this commit."
           git push origin HEAD:fix/ci-checks-20261221
