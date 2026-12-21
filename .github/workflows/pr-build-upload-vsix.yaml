@@ -18,7 +18,7 @@ jobs:
             runner: ubuntu-latest
           - platform: win32
             arch: x64
-            runner: windows-latest
+            runner: windows-2022
           - platform: darwin
             arch: arm64
             runner: macos-latest
