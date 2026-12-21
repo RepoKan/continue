@@ -43,10 +43,19 @@ runs:
       if: runner.os == 'Windows'
       uses: microsoft/setup-msbuild@v2
 
+    - name: Set up Python for node-gyp
+      if: runner.os == 'Windows'
+      id: setup-python
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.11"
+
     - name: Configure Visual Studio for node-gyp
       if: runner.os == 'Windows'
       shell: bash
-      run: echo "GYP_MSVS_VERSION=2022" >> "$GITHUB_ENV"
+      run: |
+        echo "GYP_MSVS_VERSION=2022" >> "$GITHUB_ENV"
+        echo "npm_config_python=${{ steps.setup-python.outputs.python-path }}" >> "$GITHUB_ENV"
 
     - name: Set target variable
       id: set-target
