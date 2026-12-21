@@ -1,0 +1,57 @@
+name: Temp lockfile update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: fix/ci-checks-20261221
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: ".nvmrc"
+
+      - name: Add node-gyp override and regenerate lockfile
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          path = "extensions/vscode/package.json"
+          text = open(path, encoding="utf-8").read()
+          old = '    "undici-types@~7.18.0": "7.18.1"\n'
+          new = '    "undici-types@~7.18.0": "7.18.1",\n    "node-gyp": "^11.5.0"\n'
+          if new not in text:
+              if old not in text:
+                  raise SystemExit("override anchor not found")
+              text = text.replace(old, new)
+              open(path, "w", encoding="utf-8").write(text)
+          print("package.json override present")
+          PY
+          cd extensions/vscode
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Commit lockfile and remove this workflow
+        shell: bash
+        run: |
+          git config user.name "Kantapon Meesongnuen"
+          git config user.email "kantapon@loxbit.co.th"
+          git rm .github/workflows/tmp-lockfile-update.yml
+          git add extensions/vscode/package.json extensions/vscode/package-lock.json
+          git diff --cached --stat
+          git commit -m "fix(ci): override node-gyp to 11.5.0 for the VS Code extension install
+
+node-gyp 8.4.1 generates a VS 2022 project that node-gyp 11.5.0 no longer
+produces; the old project fails on windows-2022 with MSBuild error MSB6006
+(llvm-lib.exe exited with code 1). Add a node-gyp override for the VS Code
+extension workspace and regenerate package-lock.json. Remove the temporary
+workflow used to generate this commit."
+          git push origin HEAD:fix/ci-checks-20261221
