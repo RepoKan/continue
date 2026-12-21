@@ -337,7 +337,7 @@ jobs:
     # testIntegration suites. That regularly needs more than 15 minutes on a cold
     # runner, and hitting the cap killed the job mid-setup, so the integration test
     # never ran and no failure logs were produced.
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
