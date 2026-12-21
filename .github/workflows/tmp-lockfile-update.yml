@@ -1,7 +1,9 @@
 name: Temp lockfile update
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - fix/ci-checks-20261221
 
 permissions:
   contents: write
