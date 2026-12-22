@@ -9,7 +9,7 @@ on:
 jobs:
   build-and-upload-vsix:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       matrix:
         include:
@@ -18,7 +18,9 @@ jobs:
             runner: ubuntu-latest
           - platform: win32
             arch: x64
-            runner: windows-latest
+            # node-gyp 8 (used by sqlite3) cannot parse Visual Studio 18 (2026)
+            # on windows-latest; windows-2022 provides recognized Visual Studio 2022.
+            runner: windows-2022
           - platform: darwin
             arch: arm64
             runner: macos-latest

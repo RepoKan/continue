@@ -75,7 +75,7 @@ jobs:
           npm test
           npm run vitest
         env:
-          IGNORE_API_KEY_TESTS: ${{ steps.llm-changes.outputs.ignore_api_tests }}
+          IGNORE_API_KEY_TESTS: ${{ secrets.OPENAI_API_KEY == '' && 'true' || steps.llm-changes.outputs.ignore_api_tests }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -210,7 +210,7 @@ jobs:
           npm ci
           npm test
         env:
-          IGNORE_API_KEY_TESTS: ${{ steps.llm-changes.outputs.ignore_api_tests }}
+          IGNORE_API_KEY_TESTS: ${{ secrets.OPENAI_API_KEY == '' && 'true' || steps.llm-changes.outputs.ignore_api_tests }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -337,7 +337,7 @@ jobs:
     # testIntegration suites. That regularly needs more than 15 minutes on a cold
     # runner, and hitting the cap killed the job mid-setup, so the integration test
     # never ran and no failure logs were produced.
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main
