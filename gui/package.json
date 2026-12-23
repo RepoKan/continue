@@ -106,7 +106,7 @@
     "eslint": "^8",
     "eslint-plugin-no-barrel-files": "^1.2.1",
     "eslint-plugin-react": "^7.37.2",
-    "jsdom": "^25.0.1",
+    "jsdom": "^31.3.0",
     "postcss": "^8.4.21",
     "tailwindcss": "^3.2.7",
     "typescript": "^5.6.3",
